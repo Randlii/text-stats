@@ -1,0 +1,49 @@
+name: Docker image for text-stats
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set versioned image reference
+        id: image
+        shell: bash
+        run: echo "ref=ghcr.io/${GITHUB_REPOSITORY,,}:sha-${GITHUB_SHA}" >> "$GITHUB_OUTPUT"
+      - name: Build and run the local image
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+        run: |
+          set -euo pipefail
+          docker build --tag "$IMAGE" .
+          sample="$RUNNER_TEMP/text-stats-sample.txt"
+          printf 'apple banana apple\nbanana pear\n' > "$sample"
+          docker run --rm --mount "type=bind,source=$sample,target=/data/sample.txt,readonly" "$IMAGE" /data/sample.txt 3 | tee "$RUNNER_TEMP/text-stats-local.txt"
+          grep -F 'apple' "$RUNNER_TEMP/text-stats-local.txt"
+          grep -F 'banana' "$RUNNER_TEMP/text-stats-local.txt"
+      - name: Publish to GHCR and verify a fresh pull
+        if: github.event_name == 'push'
+        env:
+          IMAGE: ${{ steps.image.outputs.ref }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE"
+          docker image rm "$IMAGE"
+          docker pull "$IMAGE"
+          sample="$RUNNER_TEMP/text-stats-sample.txt"
+          docker run --rm --mount "type=bind,source=$sample,target=/data/sample.txt,readonly" "$IMAGE" /data/sample.txt 3 | tee "$RUNNER_TEMP/text-stats-pulled.txt"
+          diff -u "$RUNNER_TEMP/text-stats-local.txt" "$RUNNER_TEMP/text-stats-pulled.txt"
+          echo "Verified image: $IMAGE" >> "$GITHUB_STEP_SUMMARY"
